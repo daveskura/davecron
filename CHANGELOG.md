@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-28)
 
 - `davecron install` and `davecron uninstall` start davecron in the background at
   login, on Linux and Windows.
