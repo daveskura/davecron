@@ -1,6 +1,6 @@
 # davecron
 
-Imagine, cron in pure Python! The same crontab file, and the same code, run on Linux and
+Imagine, cron in pure Python!! The same crontab file, and the same code, run on Linux and
 Windows. There is nothing to compile and no system cron or Task Scheduler
 underneath.
 
