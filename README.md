@@ -114,9 +114,9 @@ also run `loginctl enable-linger`.
 
 ## What to expect
 
-- **Load.** davecron sleeps between jobs. Idle, it uses about 20 MB of memory (measured
-  on Linux) and
-  almost no processor time. Your jobs use whatever they need.
+- **Load.** davecron sleeps between jobs. Idle, it uses about 20 MB of memory
+  and almost no processor time, measured on Linux. Your jobs use whatever they
+  need.
 - **Slow jobs.** A job starts on schedule even if its previous run is still
   going, as in standard cron. If a job can take longer than the time between its
   runs, space it out, or use `overlap=False` from Python.
