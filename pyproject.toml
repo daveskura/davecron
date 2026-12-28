@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "davecron"
+dynamic = ["version"]
+description = "Cron in pure Python: run crontab files and scheduled functions the same way on Linux and Windows."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "daveskura" }]
+keywords = ["cron", "crontab", "scheduler", "jobs", "windows", "linux"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Systems Administration",
+    "Typing :: Typed",
+]
+# Windows ships no time zone database, which CRON_TZ needs.
+dependencies = ["tzdata; platform_system == 'Windows'"]
+
+[project.urls]
+Repository = "https://github.com/daveskura/davecron"
+Issues = "https://github.com/daveskura/davecron/issues"
+Changelog = "https://github.com/daveskura/davecron/blob/main/CHANGELOG.md"
+
+[project.scripts]
+davecron = "davecron.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff", "mypy"]
+
+[tool.hatch.version]
+path = "src/davecron/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "README.md", "LICENSE", "CHANGELOG.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+strict = true
+files = ["src"]

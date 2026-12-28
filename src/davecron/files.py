@@ -1,0 +1,49 @@
+"""Where files live, and the lock that prevents running a crontab twice."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import sys
+from pathlib import Path
+from typing import IO
+
+APP = "davecron"
+
+
+def config_dir() -> Path:
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming"
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(base) / APP
+
+
+def default_crontab() -> Path:
+    return config_dir() / "crontab"
+
+
+def lock_crontab(path: Path) -> IO[str] | None:
+    """Claim a crontab for this process, or return None if another has it.
+
+    The lock lasts until the returned file is closed or the process ends,
+    however it ends.
+    """
+    key = hashlib.sha256(os.path.normcase(path.resolve()).encode()).hexdigest()[:16]
+    folder = config_dir() / "locks"
+    folder.mkdir(parents=True, exist_ok=True)
+    handle = open(folder / f"{key}.lock", "a+", encoding="utf-8")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
