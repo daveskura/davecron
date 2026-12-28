@@ -27,6 +27,8 @@ Windows. Use `-f FILE` with any command for a different one.
 | Command | What it does |
 | --- | --- |
 | `run` | Run the jobs until stopped |
+| `install` / `uninstall` | Start in the background at login, or undo that |
+| `stop` | Stop davecron, wherever it was started |
 | `list` | Show jobs and when each runs next |
 | `add SCHEDULE COMMAND` | Add a job |
 | `edit` | Open the crontab in your editor, then check it |
@@ -89,26 +91,23 @@ elapsed time. Runs missed while the computer is off or asleep are skipped.
 
 ## Start it automatically
 
-On Linux, save this as `~/.config/systemd/user/davecron.service`, then run
-`systemctl --user enable --now davecron` and `loginctl enable-linger`:
-
-```ini
-[Service]
-ExecStart=%h/.local/bin/davecron run
-Restart=on-failure
-
-[Install]
-WantedBy=default.target
+```
+davecron install
 ```
 
-Change `ExecStart` to the path that `which davecron` prints.
+This starts davecron in the background now and every time you log in, without
+administrator rights. It uses your default crontab, so `davecron add` and
+`davecron edit` take effect on their own. `davecron uninstall` stops it and
+undoes this.
 
-On Windows, put a shortcut to this command in the folder that `shell:startup`
-opens. It runs without a window:
+On Windows it is a startup entry that you can also switch off in Task Manager,
+and the log is `%APPDATA%\davecron\davecron.log`. Python from the Microsoft Store
+can't add startup entries, so use Python from python.org.
 
-```
-pythonw -m davecron run --log-file C:\path\to\davecron.log
-```
+On Linux it is a systemd user service, and `journalctl --user -u davecron` shows
+the log. Jobs get the service's `PATH`, which can be shorter than your shell's;
+set `PATH=` in the crontab if a command isn't found. To start at boot, before
+anyone logs in, also run `loginctl enable-linger`.
 
 ## Development
 

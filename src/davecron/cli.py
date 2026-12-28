@@ -10,16 +10,18 @@ import shutil
 import signal
 import subprocess
 import sys
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from itertools import islice
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import __version__, autostart
 from .crontab import CrontabEntry, load_crontab, parse_crontab
 from .expression import CronError, CronExpression
-from .files import APP, default_crontab, lock_crontab
+from .files import APP, default_crontab, is_running, lock_crontab, stop_file
 from .localtime import LOCAL
 from .process import WINDOWS
 from .scheduler import Cron
@@ -66,28 +68,103 @@ class _Reloader:
 
 
 def _run(args: argparse.Namespace) -> int:
-    options: dict[str, Any] = {"filename": args.log_file, "encoding": "utf-8"}
+    handler: logging.Handler = logging.StreamHandler()
+    if args.log_file:
+        handler = RotatingFileHandler(
+            args.log_file, maxBytes=1_000_000, backupCount=3, encoding="utf-8"
+        )
     logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-        **(options if args.log_file else {}),
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[handler]
     )
-    path: Path = args.crontab
+    try:
+        return _run_jobs(args.crontab, args.grace)
+    except (CronError, OSError) as error:
+        if args.log_file:  # there may be no terminal to show it on
+            logger.error("%s", error)
+        raise
+
+
+def _run_jobs(path: Path, grace: float) -> int:
     cron = Cron()
     reloader = _Reloader(cron, path)
     entries = load_crontab(path)
     lock = lock_crontab(path)
     if lock is None:
+        # is_running() in another process holds the lock for an instant.
+        time.sleep(0.5)
+        lock = lock_crontab(path)
+    if lock is None:
         raise CronError(f"{path} is already being run by another process")
+    stop = stop_file(path)
+
+    def on_tick() -> None:
+        if stop.exists():
+            logger.info("asked to stop")
+            cron.stop()
+        else:
+            reloader()
+
     with lock:
+        stop.unlink(missing_ok=True)  # left over from a process that was killed
         cron.set_entries(entries)
-        cron._on_tick = reloader
+        cron._on_tick = on_tick
         signal.signal(signal.SIGTERM, lambda *_: cron.stop())
         logger.info("running %d job(s) from %s", len(entries), path)
         cron.run()
         logger.info("stopping")
-        cron.wait(args.grace)
+        cron.wait(grace)
+        stop.unlink(missing_ok=True)
     return 0
+
+
+def _until(condition: Callable[[], bool], seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def _stop(args: argparse.Namespace) -> int:
+    path: Path = args.crontab
+    if not is_running(path):
+        print(f"{APP} is not running {path}")
+        return 0
+    stop_file(path).touch()
+    print("Stopping; jobs in progress get a moment to finish...")
+    if not _until(lambda: not is_running(path), 30):
+        raise CronError("it has not stopped yet; a job may still be finishing")
+    print("Stopped")
+    return 0
+
+
+def _install(args: argparse.Namespace) -> int:
+    path = default_crontab()
+    _create_if_missing(path)
+    jobs = len(load_crontab(path))
+    autostart.register()
+    print(f"{APP} will start when you log in, with {jobs} job(s) from {path}")
+    if is_running(path):
+        print("It is already running, so nothing was started now.")
+        return 0
+    autostart.start_now()
+    if not _until(lambda: is_running(path), 15):
+        raise CronError(f"it did not start; look in {_log_hint()}")
+    print(f"It is now running in the background. Log: {_log_hint()}")
+    return 0
+
+
+def _log_hint() -> str:
+    return str(autostart.log_file()) if WINDOWS else f"journalctl --user -u {APP}"
+
+
+def _uninstall(args: argparse.Namespace) -> int:
+    if autostart.unregister():
+        print(f"{APP} will no longer start when you log in")
+    else:
+        print(f"{APP} was not set to start when you log in")
+    return _stop(argparse.Namespace(crontab=default_crontab()))
 
 
 def _list(args: argparse.Namespace) -> int:
@@ -132,11 +209,15 @@ def _add(args: argparse.Namespace) -> int:
     return 0
 
 
-def _edit(args: argparse.Namespace) -> int:
-    path: Path = args.crontab
+def _create_if_missing(path: Path) -> None:
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(_TEMPLATE, encoding="utf-8")
+
+
+def _edit(args: argparse.Namespace) -> int:
+    path: Path = args.crontab
+    _create_if_missing(path)
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR")
     if editor:
         command = [part.strip('"') for part in shlex.split(editor, posix=not WINDOWS)]
@@ -171,6 +252,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--log-file", help="write the log here instead of the terminal")
     run.add_argument("--grace", type=float, default=10.0, metavar="SECONDS",
                      help="how long running jobs may take to finish when stopping (default: 10)")
+    command("stop", _stop, "Stop a running crontab, wherever it was started.")
+    command("install", _install, "Start at login, and start now in the background.", file=False)
+    command("uninstall", _uninstall, "Stop, and no longer start at login.", file=False)
     command("list", _list, "List jobs and when each runs next.")
     command("check", _check, "Check a crontab for mistakes.")
     command("edit", _edit, "Open the crontab in an editor, then check it.")

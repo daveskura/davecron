@@ -23,16 +23,28 @@ def default_crontab() -> Path:
     return config_dir() / "crontab"
 
 
+def _state_file(path: Path, suffix: str) -> Path:
+    key = hashlib.sha256(os.path.normcase(path.resolve()).encode()).hexdigest()[:16]
+    folder = config_dir() / "locks"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"{key}.{suffix}"
+
+
+def stop_file(path: Path) -> Path:
+    """Creating this file asks the process running a crontab to stop.
+
+    Windows has no signal that lets a background process shut down cleanly.
+    """
+    return _state_file(path, "stop")
+
+
 def lock_crontab(path: Path) -> IO[str] | None:
     """Claim a crontab for this process, or return None if another has it.
 
     The lock lasts until the returned file is closed or the process ends,
     however it ends.
     """
-    key = hashlib.sha256(os.path.normcase(path.resolve()).encode()).hexdigest()[:16]
-    folder = config_dir() / "locks"
-    folder.mkdir(parents=True, exist_ok=True)
-    handle = open(folder / f"{key}.lock", "a+", encoding="utf-8")
+    handle = open(_state_file(path, "lock"), "a+", encoding="utf-8")
     try:
         if sys.platform == "win32":
             import msvcrt
@@ -47,3 +59,12 @@ def lock_crontab(path: Path) -> IO[str] | None:
         handle.close()
         return None
     return handle
+
+
+def is_running(path: Path) -> bool:
+    """Whether some process is running this crontab."""
+    lock = lock_crontab(path)
+    if lock is None:
+        return True
+    lock.close()
+    return False
