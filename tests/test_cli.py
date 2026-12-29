@@ -58,7 +58,10 @@ def test_run_locks_reloads_and_stops(config, tmp_path, capfd):
         [sys.executable, "-m", "davecron", "run", "--log-file", str(log)], env=os.environ
     )
     try:
-        wait_for(log, "| started-up")
+        wait_for(log, "echo started-up [run 1]: finished")
+        assert "| started-up" not in log.read_text("utf-8")
+        assert main(["logs", "1"]) == 0
+        assert "| started-up" in capfd.readouterr().out
         assert main(["run"]) == 1
         assert "already being run" in capfd.readouterr().err
         config.write_text("not a crontab", "utf-8")

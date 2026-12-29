@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import io
 import logging
 import os
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
+import webbrowser
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from itertools import islice
@@ -24,7 +27,20 @@ from .expression import CronError, CronExpression
 from .files import APP, default_crontab, is_running, lock_crontab, stop_file
 from .localtime import LOCAL
 from .process import WINDOWS
+from .runlog import (
+    CLEANUPS,
+    Run,
+    cleanup_settings,
+    duration,
+    find_lines,
+    find_run,
+    find_runs,
+    logs_file,
+    maintain,
+    report,
+)
 from .scheduler import Cron
+from .viewer import make_server
 
 logger = logging.getLogger("davecron")
 
@@ -73,6 +89,8 @@ def _run(args: argparse.Namespace) -> int:
         handler = RotatingFileHandler(
             args.log_file, maxBytes=1_000_000, backupCount=3, encoding="utf-8"
         )
+        # What jobs print is in the logs database; don't store it twice.
+        logging.getLogger("davecron.output").setLevel(logging.WARNING)
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[handler]
     )
@@ -231,6 +249,82 @@ def _edit(args: argparse.Namespace) -> int:
     return _check(args)
 
 
+def _logs(args: argparse.Namespace) -> int:
+    if args.run is not None:
+        run = find_run(args.run)
+        if run is None:
+            raise CronError(f"there is no run {args.run} in {logs_file()}")
+        _show(run)
+        return 0
+    runs = find_runs(
+        job=args.job, status="failed" if args.failed else None, text=args.search,
+        limit=args.count,
+    )
+    if not runs:
+        print(f"No runs found in {logs_file()}")
+        return 0
+    print(f"{'RUN':>6}  {'STARTED':19}  {'TOOK':>8}  {'STATUS':12}  JOB")
+    for run in reversed(runs):  # the newest ends up next to the prompt
+        print(f"{run.id:>6}  {run.started:%Y-%m-%d %H:%M:%S}  {duration(run.seconds):>8}"
+              f"  {run.result:12}  {run.job}")
+    return 0
+
+
+def _show(run: Run) -> None:
+    print(f"Run {run.id} of {run.job}\nSchedule: {run.schedule}")
+    print(f"{run.result[0].upper()}{run.result[1:]}, started {run.started:%Y-%m-%d %H:%M:%S},"
+          f" took {duration(run.seconds)}")
+    lines = find_lines(run)
+    print("(! marks stderr)\n" if lines else "It printed nothing.")
+    expected = 1
+    for line in lines:
+        if line.number > expected:
+            print(f"... {line.number - expected:,} lines left out ...")
+        expected = line.number + 1
+        print(f"{line.time:%H:%M:%S} {'!' if line.stream == 'err' else '|'} {line.text}")
+
+
+def _report(args: argparse.Namespace) -> int:
+    reports = report(find_runs(days=args.days))
+    if not reports:
+        print(f"No runs in the last {args.days:g} day(s)")
+        return 0
+    print(f"{'RUNS':>6}  {'OK':>6}  {'FAILED':>6}  {'CUT SHORT':>9}  {'AVERAGE':>8}"
+          f"  {'LONGEST':>8}  {'LAST RUN':24}  {'SCHEDULE':14}  JOB")
+    for item in reports:
+        print(f"{item.runs:>6}  {item.ok:>6}  {item.failed:>6}  {item.cut_short:>9}"
+              f"  {duration(item.average):>8}  {duration(item.longest):>8}"
+              f"  {f'{item.last.started:%Y-%m-%d %H:%M} #{item.last.id}':24}"
+              f"  {item.schedule:14}  {item.job}")
+    return 0
+
+
+def _cleanup(args: argparse.Namespace) -> int:
+    if min(args.days or 0, args.mb or 0) < 0:
+        raise CronError("limits can't be negative")
+    days, megabytes, every = cleanup_settings(args.days, args.mb, args.every)
+    deleted = maintain()
+    print(f"Deleted {deleted} run(s). {logs_file()} is now"
+          f" {logs_file().stat().st_size / 1e6:.1f} MB.")
+    print(f"Limits: {f'{days:g} days' if days else 'no age limit'},"
+          f" {f'{megabytes:g} MB' if megabytes else 'no size limit'}."
+          f" Next cleanup: at the start of the next {every}.")
+    return 0
+
+
+def _viewer(args: argparse.Namespace) -> int:
+    server, address = make_server(args.port)
+    with server:
+        print(f"The log viewer is at {address}\nPress Ctrl+C to close it.", flush=True)
+        if not args.no_browser:
+            webbrowser.open(address)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=APP, description="Cron in pure Python, for Linux and Windows."
@@ -261,6 +355,26 @@ def _parser() -> argparse.ArgumentParser:
     add = command("add", _add, "Add a job to the crontab.")
     add.add_argument("schedule", help='such as "*/5 * * * *" or @daily')
     add.add_argument("command", help="the command, as one quoted argument")
+    logs = command("logs", _logs, "List past runs, or show what one printed.", file=False)
+    logs.add_argument("run", nargs="?", type=int, help="number of the run to show")
+    logs.add_argument("--job", help="only this job, spelled as in the list")
+    logs.add_argument("--failed", action="store_true", help="only runs that failed")
+    logs.add_argument("--search", metavar="TEXT", help="only runs that printed this")
+    logs.add_argument("-n", "--count", type=int, default=20,
+                      help="how many runs to list (default: 20)")
+    rep = command("report", _report, "Summarize past runs per job.", file=False)
+    rep.add_argument("--days", type=float, default=7,
+                     help="how far back to look (default: 7)")
+    kept = command("cleanup", _cleanup, "Delete old logs now, or change the limits and schedule.",
+                   file=False)
+    kept.add_argument("--days", type=float, help="delete runs older than this; 0 for no limit")
+    kept.add_argument("--every", choices=list(CLEANUPS),
+                      help="how often davecron cleans up by itself (at first: month)")
+    kept.add_argument("--mb", type=float,
+                      help="delete the oldest runs above this size; 0 for no limit")
+    view = command("viewer", _viewer, "Browse logs and reports in your web browser.", file=False)
+    view.add_argument("--port", type=int, default=0, help="port to use (default: any free one)")
+    view.add_argument("--no-browser", action="store_true", help="only print the address")
     nxt = command("next", _next, "Show when an expression runs next.", file=False)
     nxt.add_argument("expression")
     nxt.add_argument("-n", "--count", type=int, default=5)
@@ -269,11 +383,14 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        # What jobs printed may not fit the encoding of a Windows console.
+        sys.stdout.reconfigure(errors="replace")
     try:
         code: int = args.handler(args)
         return code
     except FileNotFoundError as error:
         print(f"{APP}: {error.filename}: not found", file=sys.stderr)
-    except (CronError, OSError) as error:
+    except (CronError, OSError, sqlite3.Error) as error:
         print(f"{APP}: {error}", file=sys.stderr)
     return 1

@@ -5,22 +5,29 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import traceback
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone, tzinfo
 from subprocess import Popen
-from typing import Any, TypeVar
+from typing import IO, Any, TypeVar
 
 from . import process
 from .crontab import CrontabEntry
 from .expression import CronExpression
 from .localtime import LOCAL
+from .runlog import RunLog, maintain_if_due
 
 logger = logging.getLogger("davecron")
+output_logger = logging.getLogger("davecron.output")
 
 F = TypeVar("F", bound=Callable[[], Any])
 
 # A job this late (the computer was asleep, say) is skipped, as cron does.
 _LATE = timedelta(seconds=60)
+# Longer lines are split, so that output without line ends can't fill the memory.
+_MAX_LINE = 8000
+# How often to look whether the monthly log cleanup is due, in seconds.
+_MAINTENANCE = 600.0
 # A clock set back further than this is a correction, not daylight saving.
 _BIG_STEP = timedelta(hours=3)
 # Windows only notices Ctrl+C between waits; elsewhere this just catches
@@ -30,6 +37,14 @@ _MAX_WAIT = 1.0 if process.WINDOWS else 5.0
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _copy(name: str, pipe: IO[str], stream: str, log: RunLog | None) -> None:
+    mark = "|" if stream == "out" else "!"
+    while line := pipe.readline(_MAX_LINE):
+        output_logger.info("%s: %s %s", name, mark, line.rstrip())
+        if log:
+            log.write(stream, line)
 
 
 class Job:
@@ -44,6 +59,7 @@ class Job:
         overlap: bool = True,
         env: Mapping[str, str] | None = None,
         timezone: tzinfo | None = None,
+        logs: bool = True,
     ) -> None:
         self.schedule = schedule
         self.action = action
@@ -57,9 +73,15 @@ class Job:
         self._lock = threading.Lock()
         self._threads: set[threading.Thread] = set()
         self._processes: set[Popen[str]] = set()
+        self._killed: set[Popen[str]] = set()
+        self._logs = logs
 
     def __repr__(self) -> str:
-        return f"<Job {self.name!r} {self.schedule or '@reboot'}>"
+        return f"<Job {self.name!r} {self._schedule_text}>"
+
+    @property
+    def _schedule_text(self) -> str:
+        return "@reboot" if self.schedule is None else str(self.schedule)
 
     def _plan(self, now: datetime) -> None:
         if self.schedule is not None:
@@ -81,34 +103,56 @@ class Job:
 
     def _run(self) -> None:
         started = time.monotonic()
-        logger.info("%s: started", self.name)
+        command = self.action if isinstance(self.action, str) else None
+        log = RunLog(self.name, command, self._schedule_text) if self._logs else None
+        # Runs can overlap and print the same, so every message says which it is.
+        name = f"{self.name} [run {log.id}]" if log and log.id else self.name
+        logger.info("%s: started", name)
+        status, code = "failed", None
         try:
-            if isinstance(self.action, str):
-                code = self._run_command(self.action)
+            if command is not None:
+                code, killed = self._run_command(name, command, log)
+                status = "ok" if not code else "stopped" if killed else "failed"
                 if code:
-                    logger.error("%s: exited with code %s", self.name, code)
+                    logger.error("%s: exited with code %s", name, code)
                     return
-            else:
+            elif callable(self.action):
                 self.action()
-            logger.info("%s: finished in %.1fs", self.name, time.monotonic() - started)
+                status = "ok"
+            logger.info("%s: finished in %.1fs", name, time.monotonic() - started)
         except Exception:
-            logger.exception("%s: failed", self.name)
+            logger.exception("%s: failed", name)
+            if log:
+                for line in traceback.format_exc().splitlines():
+                    log.write("err", line)
         finally:
+            if log:
+                log.finish(status, code)
             with self._lock:
                 self._threads.discard(threading.current_thread())
 
-    def _run_command(self, command: str) -> int:
+    def _run_command(
+        self, name: str, command: str, log: RunLog | None
+    ) -> tuple[int, bool]:
+        """Run a command; return its exit code and whether it was stopped."""
         with process.start(command, self.env) as running:
             with self._lock:
                 self._processes.add(running)
             try:
-                assert running.stdout is not None
-                for line in running.stdout:
-                    logger.info("%s: | %s", self.name, line.rstrip())
-                return running.wait()
+                assert running.stdout is not None and running.stderr is not None
+                # Read both at once: a command blocks when either pipe is full.
+                errors = threading.Thread(
+                    target=_copy, args=(name, running.stderr, "err", log), daemon=True
+                )
+                errors.start()
+                _copy(name, running.stdout, "out", log)
+                errors.join()
+                code = running.wait()
+                return code, running in self._killed
             finally:
                 with self._lock:
                     self._processes.discard(running)
+                    self._killed.discard(running)
 
     def _join(self, deadline: float) -> None:
         with self._lock:
@@ -119,6 +163,7 @@ class Job:
     def _kill(self) -> None:
         with self._lock:
             processes = list(self._processes)
+            self._killed.update(processes)
         for running in processes:
             logger.warning("%s: still running at shutdown, stopping it", self.name)
             process.kill_tree(running)
@@ -131,10 +176,14 @@ class Cron:
     >>> @cron.job("*/5 * * * *")
     ... def sync(): ...
     >>> cron.run()  # doctest: +SKIP
+
+    Runs and their output are recorded for ``davecron logs`` and ``davecron
+    viewer``, unless ``logs`` is False.
     """
 
-    def __init__(self, timezone: tzinfo | None = None) -> None:
+    def __init__(self, timezone: tzinfo | None = None, *, logs: bool = True) -> None:
         self.timezone = timezone
+        self._logs = logs
         self._jobs: list[Job] = []
         self._lock = threading.RLock()
         self._wake = threading.Event()
@@ -173,7 +222,7 @@ class Cron:
         else:
             parsed = CronExpression(schedule)
         job = Job(parsed, action, name=name, overlap=overlap, env=env,
-                  timezone=timezone or self.timezone)
+                  timezone=timezone or self.timezone, logs=self._logs)
         with self._lock:
             job._plan(_utc_now())
             self._jobs.append(job)
@@ -201,7 +250,8 @@ class Cron:
         """Replace all jobs with crontab entries, without re-running @reboot."""
         now = _utc_now()
         jobs = [
-            Job(e.schedule, e.command, env=e.env, timezone=e.timezone or self.timezone)
+            Job(e.schedule, e.command, env=e.env, timezone=e.timezone or self.timezone,
+                logs=self._logs)
             for e in entries
         ]
         with self._lock:
@@ -250,8 +300,16 @@ class Cron:
                     job._plan(now)
 
     def _loop(self) -> None:
+        maintained: float | None = None
         try:
             while not self._stopping.is_set():
+                if self._logs and (
+                    maintained is None or time.monotonic() - maintained > _MAINTENANCE
+                ):
+                    maintained = time.monotonic()
+                    threading.Thread(
+                        target=maintain_if_due, name="cron-maintenance", daemon=True
+                    ).start()
                 self._wake.clear()
                 self._tick(_utc_now())
                 if self._on_tick:
