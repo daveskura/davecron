@@ -323,11 +323,29 @@ that folder if you don't want them.
 
 ## Development
 
+This part is only for changing davecron's own code. You don't need it to use davecron.
+
+The commands below use [uv](https://docs.astral.sh/uv/), a free tool that runs Python
+projects. The first time, it sets up a separate environment in the `.venv` folder with
+everything davecron's tests need, so there is nothing else to install.
+[Install uv](https://docs.astral.sh/uv/getting-started/installation/), then get the code:
+
 ```
-uv run pytest
-uv run ruff check
-uv run mypy
+git clone https://github.com/daveskura/davecron
+cd davecron
 ```
+
+Run these in that folder before opening a pull request. GitHub runs the same checks on
+Windows and Linux.
+
+| Command | What it does |
+| --- | --- |
+| `uv run pytest` | Runs the tests |
+| `uv run ruff check` | Looks for common mistakes and style problems |
+| `uv run mypy` | Checks that values have the types the code expects |
+
+To try your changed version, run `uv run davecron` followed by any command, such as
+`uv run davecron list`. It uses your real crontab and logs.
 
 ## Releasing
 
