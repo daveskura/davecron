@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-29)
 
 - Every run, and every line it writes to stdout or stderr, is now saved in one
   standard place: the SQLite file `logs.db` next to your crontab. Every run has its
