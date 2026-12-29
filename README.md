@@ -11,6 +11,26 @@ pip install davecron
 Needs Python 3.10 or later. On Windows, use Python from python.org if you want
 davecron to start by itself; Python from the Microsoft Store can't do that.
 
+Every run and everything it prints is recorded, and `davecron viewer` shows it in your
+web browser:
+
+![The log viewer: a report per job, and the list of runs with one failure in red](https://raw.githubusercontent.com/daveskura/davecron/main/docs/log-viewer.png)
+
+## Why davecron
+
+| | davecron | System cron | Windows Task Scheduler |
+| --- | --- | --- | --- |
+| Runs on | Linux and Windows, with the same crontab | Linux and other Unix systems | Windows |
+| Jobs are kept in | One text file | One text file per user | A task for each job, set up in a window or with commands |
+| What a job printed | Saved for every run, searchable | Sent by local mail, if that is set up | Not saved, unless the job writes it to a file |
+| Past runs | Report per job, with failures and run times | Start times in the system log | A history of events, off by default |
+| Use from Python code | Yes | No | No |
+
+The built-in tools are the better choice if jobs must run as other users or wake the
+computer from sleep, or if a run missed while the computer was off must be caught up,
+which Task Scheduler and anacron can do. davecron runs jobs only as you, and skips
+missed runs.
+
 ## Quick start
 
 Add a job, then try it in your terminal. Ctrl+C stops it.
@@ -127,6 +147,10 @@ davecron logs --search timeout   only runs that printed "timeout"
 davecron report --days 30        totals per job
 ```
 
+Each run has its own page, with errors in red:
+
+![A failed run: three connection timeouts, then an error](https://raw.githubusercontent.com/daveskura/davecron/main/docs/failed-run.png)
+
 A run is *ok* if its exit code was 0, *failed* if not, *stopped* if davecron was
 stopped before it ended, and *interrupted* if davecron itself was killed or the
 computer went down. Even then, everything up to the last second or so is saved.
@@ -237,6 +261,44 @@ from davecron import CronExpression
 
 CronExpression("0 9 * * mon-fri").next_after(datetime.now())
 ```
+
+## Troubleshooting
+
+**`davecron install` says "It is already running, so nothing was started now".** That is
+fine, unless you have just upgraded: the old version is then still the one running.
+Restart it:
+
+```
+davecron stop
+davecron install
+```
+
+**`davecron run` says the crontab "is already being run by another process".** davecron
+is running in the background or in another terminal. `davecron stop` stops it.
+
+**The `davecron` command isn't found.** Use `python -m davecron` instead, for example
+`python -m davecron list`. On Windows this happens if Python's `Scripts` folder isn't
+in your `PATH`.
+
+**A job fails, but its command works in a terminal.** See what it printed with
+`davecron logs --failed` and `davecron logs NUMBER`. Usually it needs full paths,
+because jobs start in your home directory, or a longer `PATH=` in the crontab.
+
+**A job didn't run.** `davecron list` shows when each job runs next, but doesn't mean that
+davecron is running; `davecron install` starts it if it isn't. Runs missed while the
+computer was off or asleep are skipped.
+
+**`davecron logs` finds no runs.** Either no job has run yet, or a version before 0.3.0
+is still running. Restart it as above.
+
+**`davecron install` says that Python from the Microsoft Store can't change startup
+settings.** Install Python from [python.org](https://www.python.org/downloads/), then
+davecron with that Python.
+
+**`davecron install` says that it needs systemd.** Your Linux doesn't use it, as in most
+containers. Have whatever starts programs there run `davecron run`.
+
+Still stuck? [Open an issue](https://github.com/daveskura/davecron/issues).
 
 ## Upgrade or remove
 
