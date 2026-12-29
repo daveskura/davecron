@@ -331,15 +331,35 @@ uv run mypy
 
 ## Releasing
 
-Once only: on PyPI, add a pending trusted publisher at
-<https://pypi.org/manage/account/publishing/> with project `davecron`, owner
-`daveskura`, repository `davecron`, workflow `release.yml` and environment
-`pypi`.
+For each release:
 
-For each release, change `__version__` in `src/davecron/__init__.py`, update the
-changelog, merge, then publish a
-[GitHub release](https://github.com/daveskura/davecron/releases/new) with a matching
-tag such as `v0.2.0`. That runs the tests and uploads to PyPI.
+1. In a pull request, change `__version__` in `src/davecron/__init__.py` and add the
+   version and date to `CHANGELOG.md`.
+2. When its checks are green, press **Merge pull request**, then **Confirm merge**. Make
+   sure that the pull request now says **Merged**: a release is made from what is in
+   `main`.
+3. Open [a new GitHub release](https://github.com/daveskura/davecron/releases/new), enter a
+   new tag that matches the version, such as `v0.3.0`, with `main` as the target, and press
+   **Publish release**.
+4. Wait for the [Release workflow](https://github.com/daveskura/davecron/actions/workflows/release.yml)
+   to turn green. It runs the tests, checks that the tag matches the version, and uploads to
+   [PyPI](https://pypi.org/project/davecron/).
+
+If you published before merging, the workflow fails with a version mismatch and nothing is
+uploaded. To put it right:
+
+1. Merge the pull request.
+2. Delete the release, on its page under
+   [Releases](https://github.com/daveskura/davecron/releases).
+3. Delete the tag too, under [Tags](https://github.com/daveskura/davecron/tags). Otherwise the
+   new release uses the old code again.
+4. Publish the release again.
+
+A version that has reached PyPI can't be uploaded again, even after deleting it there. Fix
+the problem and release the next version instead.
+
+PyPI already trusts this repository's `release.yml` workflow to upload, so there is no
+password or token, and nothing to set up on PyPI for a release.
 
 ## License
 
