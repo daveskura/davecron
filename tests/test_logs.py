@@ -2,6 +2,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import urlopen
@@ -13,10 +14,10 @@ from davecron.cli import main
 from davecron.process import WINDOWS
 from davecron.runlog import (
     RunLog,
+    cleanup_settings,
     find_lines,
     find_run,
     find_runs,
-    limits,
     logs_file,
     maintain,
     report,
@@ -196,7 +197,7 @@ def test_overlapping_runs_with_the_same_output_stay_apart(viewer, tmp_path, capl
 def test_run_numbers_are_never_reused():
     record("a")
     last = record("b")
-    limits(days=0.00001)
+    cleanup_settings(days=0.00001)
     time.sleep(1)
     assert maintain() == 2 and not find_runs()
     assert record("c").id == last.id + 1
@@ -225,19 +226,44 @@ def test_maintenance_applies_limits_and_shrinks_the_file(capsys):
     assert logs_file().stat().st_size < 200_000
     running.finish("ok")
     assert main(["cleanup", "--days", "-1"]) == 1
-    assert limits(days=0) == (0, 0.01)
+    assert cleanup_settings(days=0, every="quarter") == (0, 0.01, "quarter")
 
 
-def test_maintenance_runs_on_schedule(monkeypatch):
+def set_last_cleanup(*date):
+    when = datetime(*date).timestamp()
+    with runlog._reading() as db:
+        runlog._save_settings(db, cleaned=when)
+
+
+@pytest.mark.parametrize("every,last,now,due", [
+    ("month", (2026, 1, 1), (2026, 1, 31, 23, 59), False),
+    ("month", (2026, 1, 31), (2026, 2, 1), True),
+    ("month", (2026, 12, 5), (2027, 1, 1), True),
+    ("month", (2026, 1, 1), (2026, 6, 15), True),  # was off for months
+    ("quarter", (2026, 1, 1), (2026, 3, 31, 23, 59), False),
+    ("quarter", (2026, 3, 31), (2026, 4, 1), True),
+    ("quarter", (2026, 12, 31), (2027, 1, 1), True),
+])
+def test_cleanup_is_due_monthly_or_quarterly(monkeypatch, every, last, now, due):
+    cleanup_settings(every=every)
+    set_last_cleanup(*last)
+    monkeypatch.setattr("davecron.runlog.time.time", datetime(*now).timestamp)
+    assert runlog._cleanup_due() == due
+
+
+def test_scheduler_only_cleans_up_when_due(monkeypatch):
     monkeypatch.setattr("davecron.scheduler._MAINTENANCE", 0.1)
     monkeypatch.setattr("davecron.scheduler._MAX_WAIT", 0.1)
-    cron = Cron()
-    cron.start()
-    time.sleep(0.5)
     record("old")
     with runlog._reading() as db:
         db.execute("UPDATE runs SET started = started - 31 * 86400")
+    cron = Cron()
+    cron.start()
+    time.sleep(1)
+    assert find_runs()  # new logs: the first cleanup is next month
+    set_last_cleanup(2020, 1, 1)
     until(lambda: not find_runs())
+    until(lambda: not runlog._cleanup_due())
     cron.stop()
     cron.wait()
 

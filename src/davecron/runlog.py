@@ -34,6 +34,9 @@ _FIRST_LINES = 1_000
 _FLUSH_SECONDS = 0.5
 _BATCH = 1_000
 
+# How many months apart cleanups are. They are due on the first of the month.
+CLEANUPS = {"month": 1, "quarter": 3}
+
 STATUSES = ("running", "ok", "failed", "stopped", "interrupted")
 
 _SCHEMA = """
@@ -124,9 +127,16 @@ def _close_abandoned(db: sqlite3.Connection, path: Path) -> None:
     )
 
 
-def _limits(db: sqlite3.Connection) -> tuple[float, float]:
+def _settings(db: sqlite3.Connection) -> dict[str, float]:
     saved = dict(db.execute("SELECT name, value FROM settings").fetchall())
-    return saved.get("days", KEEP_DAYS), saved.get("mb", KEEP_MB)
+    return {"days": KEEP_DAYS, "mb": KEEP_MB, "months": 1, **saved}
+
+
+def _save_settings(db: sqlite3.Connection, **values: float | None) -> None:
+    with _transaction(db):
+        for name, value in values.items():
+            if value is not None:
+                db.execute("REPLACE INTO settings VALUES (?, ?)", (name, value))
 
 
 def _pragma(db: sqlite3.Connection, name: str) -> int:
@@ -147,7 +157,8 @@ def maintain() -> int:
         return 0
     deleted = 0
     with _reading() as db:
-        days, megabytes = _limits(db)
+        settings = _settings(db)
+        days, megabytes = settings["days"], settings["mb"]
         oldest = time.time() - days * 86400 if days else 0
         too_big = bool(megabytes) and _used_bytes(db) > megabytes * 1e6
         ended = db.execute(
@@ -167,16 +178,40 @@ def maintain() -> int:
             db.execute("PRAGMA incremental_vacuum(2000)").fetchall()
             if _pragma(db, "freelist_count") >= free:
                 break
+        _save_settings(db, cleaned=time.time())
         db.execute("PRAGMA busy_timeout = 1000")
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
     return deleted
 
 
-def maintain_quietly() -> None:
-    """The scheduled form of :func:`maintain`, which only logs."""
+def _period(when: datetime, months: float) -> int:
+    """Numbers the months, or quarters, so that two times can be compared."""
+    return int((when.year * 12 + when.month - 1) // months)
+
+
+def _cleanup_due() -> bool:
+    """Whether a month (or quarter) has begun since the last cleanup.
+
+    Comparing with the last one, not waiting for a moment, means that a cleanup
+    missed while the computer was off is done when davecron next runs.
+    """
+    if not logs_file().exists():
+        return False
+    with _reading() as db:
+        settings = _settings(db)
+        now = time.time()
+        if "cleaned" not in settings:  # new logs: count from today
+            _save_settings(db, cleaned=now)
+            return False
+        months = settings["months"]
+        return _period(_when(now), months) > _period(_when(settings["cleaned"]), months)
+
+
+def maintain_if_due() -> None:
+    """The scheduled form of :func:`maintain`, which logs instead of raising."""
     try:
-        if deleted := maintain():
-            logger.info("log cleanup: deleted %d old run(s)", deleted)
+        if _cleanup_due():
+            logger.info("log cleanup: deleted %d old run(s)", maintain())
     except (OSError, sqlite3.Error) as error:
         logger.warning("log cleanup failed: %s", error)
 
@@ -431,15 +466,18 @@ def find_lines(run: Run, *, stream: str | None = None, last: int | None = None) 
     return [Line(number, _when(at), stream, text) for number, at, stream, text in reversed(rows)]
 
 
-def limits(days: float | None = None, megabytes: float | None = None) -> tuple[float, float]:
-    """Change how much is kept, if asked, and return the limits. 0 means no limit."""
+def cleanup_settings(
+    days: float | None = None, megabytes: float | None = None, every: str | None = None
+) -> tuple[float, float, str]:
+    """Change what cleanups delete and how often they run, if asked.
+
+    Returns the settings. For ``days`` and ``megabytes``, 0 means no limit.
+    """
     with _reading() as db:
-        if days is not None or megabytes is not None:
-            with _transaction(db):
-                for name, value in (("days", days), ("mb", megabytes)):
-                    if value is not None:
-                        db.execute("REPLACE INTO settings VALUES (?, ?)", (name, value))
-        return _limits(db)
+        _save_settings(db, days=days, mb=megabytes, months=CLEANUPS[every] if every else None)
+        settings = _settings(db)
+    names = {months: name for name, months in CLEANUPS.items()}
+    return settings["days"], settings["mb"], names[int(settings["months"])]
 
 
 @dataclass(frozen=True)

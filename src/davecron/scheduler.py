@@ -15,7 +15,7 @@ from . import process
 from .crontab import CrontabEntry
 from .expression import CronExpression
 from .localtime import LOCAL
-from .runlog import RunLog, maintain_quietly
+from .runlog import RunLog, maintain_if_due
 
 logger = logging.getLogger("davecron")
 output_logger = logging.getLogger("davecron.output")
@@ -26,7 +26,7 @@ F = TypeVar("F", bound=Callable[[], Any])
 _LATE = timedelta(seconds=60)
 # Longer lines are split, so that output without line ends can't fill the memory.
 _MAX_LINE = 8000
-# How often old logs are cleaned up, in seconds.
+# How often to look whether the monthly log cleanup is due, in seconds.
 _MAINTENANCE = 600.0
 # A clock set back further than this is a correction, not daylight saving.
 _BIG_STEP = timedelta(hours=3)
@@ -308,7 +308,7 @@ class Cron:
                 ):
                     maintained = time.monotonic()
                     threading.Thread(
-                        target=maintain_quietly, name="cron-maintenance", daemon=True
+                        target=maintain_if_due, name="cron-maintenance", daemon=True
                     ).start()
                 self._wake.clear()
                 self._tick(_utc_now())

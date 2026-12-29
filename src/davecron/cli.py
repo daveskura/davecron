@@ -28,12 +28,13 @@ from .files import APP, default_crontab, is_running, lock_crontab, stop_file
 from .localtime import LOCAL
 from .process import WINDOWS
 from .runlog import (
+    CLEANUPS,
     Run,
+    cleanup_settings,
     duration,
     find_lines,
     find_run,
     find_runs,
-    limits,
     logs_file,
     maintain,
     report,
@@ -301,12 +302,13 @@ def _report(args: argparse.Namespace) -> int:
 def _cleanup(args: argparse.Namespace) -> int:
     if min(args.days or 0, args.mb or 0) < 0:
         raise CronError("limits can't be negative")
-    days, megabytes = limits(args.days, args.mb)
+    days, megabytes, every = cleanup_settings(args.days, args.mb, args.every)
     deleted = maintain()
     print(f"Deleted {deleted} run(s). {logs_file()} is now"
           f" {logs_file().stat().st_size / 1e6:.1f} MB.")
     print(f"Limits: {f'{days:g} days' if days else 'no age limit'},"
-          f" {f'{megabytes:g} MB' if megabytes else 'no size limit'}")
+          f" {f'{megabytes:g} MB' if megabytes else 'no size limit'}."
+          f" Next cleanup: at the start of the next {every}.")
     return 0
 
 
@@ -363,8 +365,11 @@ def _parser() -> argparse.ArgumentParser:
     rep = command("report", _report, "Summarize past runs per job.", file=False)
     rep.add_argument("--days", type=float, default=7,
                      help="how far back to look (default: 7)")
-    kept = command("cleanup", _cleanup, "Delete old logs now, or change the limits.", file=False)
+    kept = command("cleanup", _cleanup, "Delete old logs now, or change the limits and schedule.",
+                   file=False)
     kept.add_argument("--days", type=float, help="delete runs older than this; 0 for no limit")
+    kept.add_argument("--every", choices=list(CLEANUPS),
+                      help="how often davecron cleans up by itself (at first: month)")
     kept.add_argument("--mb", type=float,
                       help="delete the oldest runs above this size; 0 for no limit")
     view = command("viewer", _viewer, "Browse logs and reports in your web browser.", file=False)

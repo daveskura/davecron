@@ -39,7 +39,7 @@ davecron install
 | `davecron viewer` | Browse logs and reports in your web browser |
 | `davecron logs` | List past runs; `davecron logs 12` shows what run 12 printed |
 | `davecron report` | Summarize past runs per job |
-| `davecron cleanup` | Delete old logs now, or change how much is kept |
+| `davecron cleanup` | Delete old logs now, or change how much is kept and how often it is cleaned up |
 | `davecron run` | Run the jobs in this terminal until stopped |
 | `davecron stop` | Stop davecron, wherever it was started |
 | `davecron install` | Run in the background now and at every login |
@@ -131,14 +131,18 @@ A run is *ok* if its exit code was 0, *failed* if not, *stopped* if davecron was
 stopped before it ended, and *interrupted* if davecron itself was killed or the
 computer went down. Even then, everything up to the last second or so is saved.
 
-While davecron runs, it checks the file every 10 minutes. It deletes runs older than
-30 days, and the oldest runs if the file passes 500 MB, and then shrinks the file. To
-change the limits, or to clean up right now:
+davecron cleans up at the start of each month. It deletes runs older than 30 days, and
+the oldest runs if the file is over 500 MB, and then shrinks the file. If the computer
+is off at that time, it is done when davecron next runs. Between cleanups nothing is
+deleted, so runs can be up to two months old and the file can grow past 500 MB.
 
 ```
-davecron cleanup --days 90 --mb 1000
-davecron cleanup
+davecron cleanup                       clean up right now
+davecron cleanup --every quarter       clean up in January, April, July and October
+davecron cleanup --days 90 --mb 1000   change the limits
 ```
+
+The last two also clean up right away.
 
 A run that prints more than 50,000 lines keeps its first 1,000 and its last ones.
 
