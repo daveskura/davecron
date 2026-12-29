@@ -102,12 +102,13 @@ def test_reboot_and_failing_job(caplog):
 
 def test_command_output_env_and_exit_code(caplog):
     caplog.set_level(logging.INFO)
-    code = "import os,sys; print(os.environ['GREETING']); sys.exit(3)"
+    code = "import os,sys; print(os.environ['GREETING']); print('oh', file=sys.stderr); sys.exit(3)"
     job = Cron().add("@daily", f'{PYTHON} -c "{code}"', name="cmd", env={"GREETING": "hi there"})
     job._launch()
     until(lambda: not job.running)
-    assert "cmd: | hi there" in caplog.messages
-    assert "cmd: exited with code 3" in caplog.messages
+    assert "cmd [run 1]: | hi there" in caplog.messages
+    assert "cmd [run 1]: ! oh" in caplog.messages
+    assert "cmd [run 1]: exited with code 3" in caplog.messages
 
 
 def test_wait_stops_long_commands():

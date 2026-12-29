@@ -39,12 +39,17 @@ def stop_file(path: Path) -> Path:
 
 
 def lock_crontab(path: Path) -> IO[str] | None:
-    """Claim a crontab for this process, or return None if another has it.
+    """Claim a crontab for this process, or return None if another has it."""
+    return lock_file(_state_file(path, "lock"))
+
+
+def lock_file(path: Path) -> IO[str] | None:
+    """Lock a file, or return None if it is locked already.
 
     The lock lasts until the returned file is closed or the process ends,
     however it ends.
     """
-    handle = open(_state_file(path, "lock"), "a+", encoding="utf-8")
+    handle = open(path, "a+", encoding="utf-8")
     try:
         if sys.platform == "win32":
             import msvcrt

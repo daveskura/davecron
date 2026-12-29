@@ -34,8 +34,10 @@ def shell_arguments(command: str, shell: str | None) -> dict[str, Any]:
 
 
 def start(command: str, env: Mapping[str, str]) -> subprocess.Popen[str]:
-    """Start ``command`` in the home directory with its output on one pipe."""
-    full_env = {**os.environ, **env}
+    """Start ``command`` in the home directory with a pipe for each output."""
+    # Python programs otherwise hold back what they print to a pipe, so lines
+    # would be logged late and out of order.
+    full_env = {"PYTHONUNBUFFERED": "1", **os.environ, **env}
     home = env.get("HOME") or os.path.expanduser("~")
     options: dict[str, Any] = shell_arguments(command, env.get("SHELL"))
     if WINDOWS:
@@ -50,7 +52,7 @@ def start(command: str, env: Mapping[str, str]) -> subprocess.Popen[str]:
         env=full_env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE,
         text=True,
         errors="replace",
     )

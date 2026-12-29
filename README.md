@@ -36,6 +36,10 @@ davecron install
 | `davecron edit` | Open the crontab in your editor to change or remove jobs, then check it |
 | `davecron check` | Check the crontab for mistakes |
 | `davecron next EXPRESSION` | Show when an expression runs next |
+| `davecron viewer` | Browse logs and reports in your web browser |
+| `davecron logs` | List past runs; `davecron logs 12` shows what run 12 printed |
+| `davecron report` | Summarize past runs per job |
+| `davecron cleanup` | Delete old logs now, or change how much is kept |
 | `davecron run` | Run the jobs in this terminal until stopped |
 | `davecron stop` | Stop davecron, wherever it was started |
 | `davecron install` | Run in the background now and at every login |
@@ -96,6 +100,60 @@ special:
   Windows, where `SHELL=powershell` also works. A shell that isn't found on
   Windows falls back to `cmd.exe`.
 
+## Logs
+
+Every line a job prints is saved in one place, a SQLite file next to your default
+crontab: `~/.config/davecron/logs.db` on Linux and `%APPDATA%\davecron\logs.db` on
+Windows. That holds however davecron was started and whichever crontab it runs. Every
+run gets its own number, which is never used for another run. Each line is stored
+with the number of the run that printed it, its time, and whether it came from stdout
+or stderr, so runs stay apart even if they overlap and print the same. The run also
+records its job and schedule.
+
+```
+davecron viewer
+```
+
+That opens a page in your web browser with a report per job and schedule (runs, failures,
+average and longest time) and the list of runs, which you can filter by job, status,
+date and text in the output. Only your own computer can reach it, and Ctrl+C closes
+it. In a terminal, use these instead:
+
+```
+davecron logs                    the last 20 runs
+davecron logs 12                 what run 12 printed
+davecron logs --failed           only failures
+davecron logs --search timeout   only runs that printed "timeout"
+davecron report --days 30        totals per job
+```
+
+A run is *ok* if its exit code was 0, *failed* if not, *stopped* if davecron was
+stopped before it ended, and *interrupted* if davecron itself was killed or the
+computer went down. Even then, everything up to the last second or so is saved.
+
+While davecron runs, it checks the file every 10 minutes. It deletes runs older than
+30 days, and the oldest runs if the file passes 500 MB, and then shrinks the file. To
+change the limits, or to clean up right now:
+
+```
+davecron cleanup --days 90 --mb 1000
+davecron cleanup
+```
+
+A run that prints more than 50,000 lines keeps its first 1,000 and its last ones.
+
+To query the logs yourself, open the file with any SQLite tool. The tables are `runs`
+and `lines`:
+
+```sql
+SELECT runs.id, runs.job, lines.text FROM lines JOIN runs ON runs.id = lines.run
+WHERE lines.stream = 'err' ORDER BY lines.time DESC LIMIT 20;
+```
+
+Python programs normally hold back their output when it isn't going to a terminal,
+which would make those times wrong. davecron sets `PYTHONUNBUFFERED=1` for jobs to
+prevent that; put `PYTHONUNBUFFERED=` in the crontab if you don't want it.
+
 ## Running in the background
 
 `davecron install` needs no administrator rights and always uses your default
@@ -104,9 +162,10 @@ crontab. It makes one change outside davecron's own folder:
 | | Windows | Linux |
 | --- | --- | --- |
 | What it adds | A startup entry named `davecron`, which Task Manager can switch off | A systemd user service, `~/.config/systemd/user/davecron.service` |
-| Where the log is | `%APPDATA%\davecron\davecron.log` | `journalctl --user -u davecron` |
+| Where davecron's own log is | `%APPDATA%\davecron\davecron.log` | `journalctl --user -u davecron` |
 
-The Windows log starts a new file at 1 MB and keeps the last three.
+That log says when jobs started and ended; what they printed is in the [logs](#logs).
+The Windows one starts a new file at 1 MB and keeps the last three.
 
 On Linux, the service's `PATH` can be shorter than your shell's. If a command
 isn't found, set `PATH=` in the crontab. To start at boot, before anyone logs in,
@@ -129,7 +188,7 @@ also run `loginctl enable-linger`.
 
 Unlike system cron, davecron has no user column and sends no mail: jobs run as
 you, with the environment davecron was started with, and their output goes to the
-log. `%` has no special meaning, so `%PATH%` works on Windows. On Linux, `\%` is
+[logs](#logs). `%` has no special meaning, so `%PATH%` works on Windows. On Linux, `\%` is
 still accepted as `%`.
 
 ## Use it from Python
@@ -152,6 +211,10 @@ cron.run()  # until Ctrl+C
 
 `overlap=False` skips a run while the previous one is still going. To use a time
 zone other than the computer's, pass one: `Cron(timezone=ZoneInfo("Asia/Tokyo"))`.
+
+Runs started from Python are saved in the same [logs](#logs), including the error if
+a function fails. What a function prints is not captured, only what commands print.
+`Cron(logs=False)` turns this off.
 
 To keep your own program running alongside the jobs, use a background thread:
 
@@ -189,7 +252,7 @@ davecron uninstall
 pip uninstall davecron
 ```
 
-Your crontab and logs stay in `~/.config/davecron` or `%APPDATA%\davecron`. Delete
+Your crontab and logs (`logs.db`) stay in `~/.config/davecron` or `%APPDATA%\davecron`. Delete
 that folder if you don't want them.
 
 ## Development
