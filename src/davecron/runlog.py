@@ -33,6 +33,7 @@ MAX_LINES = 50_000
 _FIRST_LINES = 1_000
 _FLUSH_SECONDS = 0.5
 _BATCH = 1_000
+_LOCK_SECONDS = 30
 
 # How many months apart cleanups are. They are due on the first of the month.
 CLEANUPS = {"month": 1, "quarter": 3}
@@ -76,16 +77,34 @@ def _open(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     # Output can be private, so other users must not read it.
     os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
-    db = sqlite3.connect(path, timeout=30, isolation_level=None)
+    db = sqlite3.connect(path, timeout=_LOCK_SECONDS, isolation_level=None)
     try:
-        db.execute("PRAGMA auto_vacuum = INCREMENTAL")  # only has effect on a new file
-        db.execute("PRAGMA journal_mode = WAL")  # reading does not hold up writing
         db.execute("PRAGMA synchronous = NORMAL")
-        db.executescript(_SCHEMA)
+        deadline = time.monotonic() + _LOCK_SECONDS
+        while True:
+            try:
+                _prepare(db)
+                return db
+            except sqlite3.OperationalError as error:
+                # When two processes prepare a new file at once, SQLite refuses
+                # one of them right away, in spite of the timeout above.
+                if "locked" not in str(error) or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
     except BaseException:
         db.close()
         raise
-    return db
+
+
+def _prepare(db: sqlite3.Connection) -> None:
+    """Set up a new file. Does nothing to one that is ready."""
+    if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+        db.execute("PRAGMA auto_vacuum = INCREMENTAL")  # must come before anything is stored
+        db.execute("PRAGMA journal_mode = WAL")  # reading does not hold up writing
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'settings'").fetchone():
+        with _transaction(db):
+            for statement in _SCHEMA.split(";"):
+                db.execute(statement)
 
 
 @contextmanager

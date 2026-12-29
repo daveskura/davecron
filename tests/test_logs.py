@@ -94,6 +94,27 @@ def test_many_writers():
         assert run.status == "ok" and printed(run) == [f"{key} {n}" for n in range(500)]
 
 
+def test_new_file_opened_by_several_at_once(tmp_path):
+    """Such as the viewer looking just as the first job ever starts."""
+    barrier = threading.Barrier(4)
+    errors = []
+
+    def work():
+        for number in range(300):
+            barrier.wait()
+            try:
+                runlog._open(tmp_path / str(number) / "logs.db").close()
+            except Exception as error:
+                errors.append(error)
+
+    threads = [threading.Thread(target=work) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors
+
+
 def test_function_runs():
     assert run_job(lambda: None, name="fine").status == "ok"
 
